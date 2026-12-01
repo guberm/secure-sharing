@@ -17,10 +17,14 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 
 // The limit comes from the server: the edge in front of it (Cloudflare) caps bodies at 100 MB,
 // so promising more than the server accepts just hangs the bar for a few hundred MB.
-let LIMIT = 100 * 1024 ** 2;
+let LIMIT = 200 * 1024 ** 2;       // whole file, enforced by the server
+let DIRECT = 100 * 1024 ** 2;      // one request body — above this the file is sent in slices
+let CHUNK = 64 * 1024 ** 2;
 fetch('/healthz').then((r) => r.json()).then((d) => {
   if (!d.maxBytes) return;
   LIMIT = d.maxBytes;
+  DIRECT = d.directMax;
+  CHUNK = d.chunkMax;
   $('#dropSub').textContent = `Up to ${fmt(LIMIT)}`;
 }).catch(() => {});
 
@@ -78,7 +82,22 @@ $('#reveal').addEventListener('click', (e) => {
   e.currentTarget.setAttribute('aria-label', hidden ? 'Hide password' : 'Show password');
 });
 
-form.addEventListener('submit', (ev) => {
+const send = (method, url, body, headers, onProgress) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open(method, url);
+  Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+  xhr.setRequestHeader('Accept', 'application/json');
+  if (onProgress) xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) onProgress(e.loaded); });
+  xhr.addEventListener('load', () => {
+    let data = {};
+    try { data = JSON.parse(xhr.responseText); } catch {}
+    resolve({ status: xhr.status, data });
+  });
+  xhr.addEventListener('error', () => reject(new Error('Network error — nothing was uploaded.')));
+  xhr.send(body);
+});
+
+form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   err.hidden = true;
   const file = fileInput.files[0];
@@ -86,52 +105,60 @@ form.addEventListener('submit', (ev) => {
   if (!checkSize(file)) return;
   if (pw.value.length < 8) return showError('The password needs at least 8 characters.');
 
-  const xhr = new XMLHttpRequest();
-  xhr.open('PUT', '/api/files');
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-  xhr.setRequestHeader('x-name', b64(file.name));
-  xhr.setRequestHeader('x-password', b64(pw.value));
-  xhr.setRequestHeader('x-expires-in', $('#ttl').value);
-  xhr.setRequestHeader('x-max-downloads', $('#maxdl').value);
-  xhr.setRequestHeader('Accept', 'application/json');
-
+  const base = {
+    'x-name': b64(file.name), 'x-password': b64(pw.value),
+    'x-expires-in': $('#ttl').value, 'x-max-downloads': $('#maxdl').value,
+  };
   submit.disabled = true;
-  submitLabel.textContent = 'Encrypting…';
   bar.hidden = false;
   barFill.style.setProperty('--p', '0%');
-
-  xhr.upload.addEventListener('progress', (e) => {
-    if (!e.lengthComputable) return;
-    const pct = Math.round((e.loaded / e.total) * 100);
+  const progress = (loaded) => {
+    const pct = Math.min(99, Math.round((loaded / file.size) * 100));
     barFill.style.setProperty('--p', `${pct}%`);
-    submitLabel.textContent = pct >= 100 ? 'Encrypting…' : `Uploading ${pct}%`;
-  });
+    submitLabel.textContent = `Uploading ${pct}%`;
+  };
 
-  const done = (fn) => () => { submit.disabled = false; submitLabel.textContent = 'Encrypt and create link'; fn(); };
-
-  xhr.addEventListener('load', done(() => {
-    let data = {};
-    try { data = JSON.parse(xhr.responseText); } catch {}
-    if (xhr.status === 201) {
-      form.hidden = true;
-      result.hidden = false;
-      link.value = `${location.origin}${data.url}`;
-      $('#rExp').textContent = new Date(data.expiresAt).toLocaleString();
-      $('#rDl').textContent = data.maxDownloads ? `${data.maxDownloads}×` : 'unlimited';
-      bar.hidden = true;
-      result.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      link.focus();
-      link.select();
+  try {
+    let data;
+    if (file.size <= DIRECT) {
+      const r = await send('PUT', '/api/files', file, { ...base, 'Content-Type': 'application/octet-stream' }, progress);
+      if (r.status !== 201) throw new Error(r.data.error || (r.status === 413 ? `Too large — files up to ${fmt(LIMIT)} only.` : `Upload failed (${r.status}).`));
+      data = r.data;
     } else {
-      bar.hidden = true;
-      showError(data.error || (xhr.status === 413 ? `Too large — files up to ${fmt(LIMIT)} only.` : `Upload failed (${xhr.status}).`));
+      // bigger than one request body: open a session and append CHUNK-size slices
+      submitLabel.textContent = 'Encrypting...';
+      let r = await send('POST', '/api/files', null, { ...base, 'x-size': String(file.size) });
+      if (r.status !== 201) throw new Error(r.data.error || `Could not start the upload (${r.status}).`);
+      const sid = r.data.id, slice = r.data.chunk || CHUNK;
+      for (let off = 0; off < file.size;) {
+        const part = file.slice(off, Math.min(off + slice, file.size));
+        r = await send('PUT', `/api/files/${sid}/chunk`, part,
+          { 'Content-Type': 'application/octet-stream', 'x-offset': String(off) }, (loaded) => progress(off + loaded));
+        if (r.status === 201) { data = r.data; break; }
+        if (r.status === 200) { off = r.data.offset; continue; }
+        if (r.status === 409 && Number.isFinite(r.data.offset)) { off = r.data.offset; continue; } // resume where the server is
+        throw new Error(r.data.error || `Upload failed (${r.status}).`);
+      }
+      if (!data) throw new Error('Upload failed — the server never confirmed the last chunk.');
     }
-  }));
-  xhr.addEventListener('error', done(() => {
+
+    barFill.style.setProperty('--p', '100%');
+    form.hidden = true;
+    result.hidden = false;
+    link.value = `${location.origin}${data.url}`;
+    $('#rExp').textContent = new Date(data.expiresAt).toLocaleString();
+    $('#rDl').textContent = data.maxDownloads ? `${data.maxDownloads}×` : 'unlimited';
     bar.hidden = true;
-    showError('Network error — the file was not uploaded.');
-  }));
-  xhr.send(file);
+    result.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    link.focus();
+    link.select();
+  } catch (e) {
+    bar.hidden = true;
+    showError(e.message);
+  } finally {
+    submit.disabled = false;
+    submitLabel.textContent = 'Encrypt and create link';
+  }
 });
 
 $('#copy').addEventListener('click', async (e) => {

@@ -18,7 +18,7 @@ One Node file, no dependencies, no database. ~330 lines of server, 3 static page
 | Download URL | Issued only after a correct password: random grant token, 2-minute TTL, bound to one share, held in memory. |
 | XSS / framing | Share pages are static; every response is `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; HTML pages carry a strict CSP (no inline script, no frames). |
 | Downloads | Always `application/octet-stream` + `Content-Disposition: attachment` — an uploaded `.html` cannot execute in the origin. |
-| Abuse | 30 uploads/hour/IP, per-file cap `MAX_BYTES` (100 MB — the Cloudflare edge in front refuses bigger bodies anyway, so the app checks it first and the UI shows the limit before you pick a file), total store cap `MAX_TOTAL` (20 GB) → `507`. |
+| Abuse | 30 uploads/hour/IP, per-file cap `MAX_BYTES` (200 MB), total store cap `MAX_TOTAL` (20 GB) → `507`. A file above 100 MB is sent as 64 MB slices, because the Cloudflare edge refuses any single request body above that. |
 | Retention | `Delete file after` = 1 h / 3 h / 5 h / 1 day / 1 week / **1 year** (max), plus an optional download limit. Both are enforced on unlock and on grab; the file and its metadata are then deleted permanently by an hourly sweep and at boot — there is no recovery path. |
 
 The honest limitation: this is server-side encryption. The process holds the derived key for
@@ -40,6 +40,23 @@ curl -X PUT https://secure-sharing.guber.dev/api/files \
   -H 'x-max-downloads: 0' \
   --data-binary @report.pdf
 # => {"id":"…","url":"/f/…","expiresAt":1796…,"maxDownloads":0}
+```
+
+Bigger than one request body? Same headers on a session, then slices (each ≤ 64 MB):
+
+```bash
+ID=$(curl -sS -X POST https://secure-sharing.guber.dev/api/files \
+  -H "x-name: $(printf 'big.bin' | base64 -w0)" \
+  -H "x-password: $(printf 'my long password' | base64 -w0)" \
+  -H 'x-expires-in: 86400' -H 'x-max-downloads: 0' \
+  -H "x-size: $(stat -c%s big.bin)" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+split -b 64M big.bin part.
+off=0
+for f in part.*; do
+  curl -sS -X PUT "https://secure-sharing.guber.dev/api/files/$ID/chunk" \
+    -H "x-offset: $off" --data-binary @"$f"      # 200 = keep going, 201 = share is ready
+  off=$((off + $(stat -c%s "$f")))
+done
 ```
 
 Grab it back:
@@ -82,9 +99,12 @@ ReadWritePaths=%h/secure-sharing/data
 ```
 
 `EnvironmentFile` holds `PORT`, `DATA_DIR`, `MAX_BYTES`, `MAX_TOTAL`, `ADMIN_TOKEN` (0600).
-`MAX_BYTES` defaults to 100 MB because Cloudflare rejects request bodies above that with its own
-`413`; if you front the app with something roomier, raise it — `/healthz` publishes the value and
-the page picks it up, so the dropzone label and the pre-check stay in sync.
+`MAX_BYTES` (200 MB) is the whole file. One request body may not exceed 100 MB because Cloudflare
+refuses it with its own `413`, so anything above that is sent as 64 MB slices — `POST /api/files`
+opens a session, `PUT /api/files/:id/chunk` appends each slice through the same cipher, and the
+slice that reaches the declared size finalizes the share. `/healthz` publishes `maxBytes`,
+`directMax` and `chunkMax`; the page reads them, so the dropzone label, the pre-check and the
+upload path stay in sync.
 
 Self-check: `node test/check.mjs` — 17 assertions against a throwaway instance on port 8899.
 The UI files are read per request, so a change needs only a restart.

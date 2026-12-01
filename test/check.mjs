@@ -4,12 +4,15 @@ import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 const PORT = 8899;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA = await fs.mkdtemp(path.join(os.tmpdir(), 'ss-check-'));
 const ADMIN = 'test-admin-token';
+const BIG = Buffer.alloc(3 * 1024 ** 2 + 12345);
+for (let i = 0; i < BIG.length; i++) BIG[i] = (i * 31 + 7) & 0xff;
 const PLAINTEXT = Buffer.from('the quick brown fox jumps over the lazy dog\n'.repeat(500));
 
 const srv = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'server.mjs')], {
@@ -130,6 +133,45 @@ try {
   });
   assert.match(head, /^HTTP\/1\.1 413/);
   ok('oversize upload is refused from the headers');
+
+  // chunked upload: open a session, append slices in order, the last slice finalizes
+  const initHdrs = { 'x-name': b64('chunked.bin'), 'x-password': b64('chunked password'), 'x-expires-in': '3600' };
+  const startSession = (size = BIG.length, hdrs = initHdrs) =>
+    fetch(`${BASE}/api/files`, { method: 'POST', headers: { ...hdrs, 'x-size': String(size) } });
+  assert.equal((await startSession(201 * 1024 ** 2)).status, 413);
+  assert.equal((await startSession(BIG.length, { ...initHdrs, 'x-password': b64('short') })).status, 400);
+  ok('chunked init validates size and password');
+
+  const sess = await (await startSession()).json();
+  assert.ok(sess.id && sess.chunk > 0);
+  assert.equal((await fetch(`${BASE}/api/files/${sess.id}/info`)).status, 404);
+  ok('an open session is not a share yet');
+
+  const cut = Math.floor(BIG.length / 3);
+  const put = (off, buf, sid = sess.id) =>
+    fetch(`${BASE}/api/files/${sid}/chunk`, { method: 'PUT', headers: { 'x-offset': String(off) }, body: buf });
+  assert.equal((await put(0, BIG.subarray(0, cut))).status, 200);
+  const replay = await put(0, BIG.subarray(cut, cut * 2));
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json()).offset, cut);
+  ok('a replayed slice is refused with the right offset');
+  assert.equal((await (await put(cut, BIG.subarray(cut, cut * 2))).json()).offset, cut * 2);
+  const last = await put(cut * 2, BIG.subarray(cut * 2));
+  assert.equal(last.status, 201);
+  const fin = await last.json();
+  ok('chunked upload finalizes into a share');
+
+  assert.equal((await (await fetch(`${BASE}/api/files/${fin.id}/info`)).json()).size, BIG.length);
+  const grantUrl = (await (await unlock(fin.id, 'chunked password')).json()).url;
+  const gotChunked = Buffer.from(await (await fetch(`${BASE}${grantUrl}`)).arrayBuffer());
+  assert.equal(createHash('sha256').update(gotChunked).digest('hex'), createHash('sha256').update(BIG).digest('hex'));
+  ok('chunked file downloads byte-identical');
+  assert.equal((await fs.readFile(path.join(DATA, fin.id, 'blob'))).includes(BIG.subarray(1000, 1040)), false);
+  ok('chunked file is ciphertext at rest');
+
+  // a slice with no session behind it is dead
+  assert.equal((await put(0, Buffer.from('x'), 'A'.repeat(22))).status, 404);
+  ok('chunk for an unknown session is 404');
 
   // admin surface
   assert.equal((await fetch(`${BASE}/api/files`)).status, 401);
