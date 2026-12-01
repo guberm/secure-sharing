@@ -18,7 +18,7 @@ const PORT = Number(process.env.PORT || 8798);
 const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
 const PUBLIC_DIR = path.join(import.meta.dirname, 'public');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''; // empty => admin API off
-const MAX_BYTES = Number(process.env.MAX_BYTES || 2 * 1024 ** 3);
+const MAX_BYTES = Number(process.env.MAX_BYTES || 100 * 1024 ** 2); // shortcut: Cloudflare caps request bodies at 100 MB; raise it if you front this with something else
 const MAX_TOTAL = Number(process.env.MAX_TOTAL || 20 * 1024 ** 3);
 const MIN_PW = 8;
 const DEFAULT_TTL = 7 * 86400;
@@ -251,7 +251,7 @@ async function route(req, res) {
   const p = url.pathname;
   const m = req.method;
 
-  if (p === '/healthz') return json(res, 200, { ok: true, shares: id2meta.size });
+  if (p === '/healthz') return json(res, 200, { ok: true, shares: id2meta.size, maxBytes: MAX_BYTES });
 
   if (m === 'GET' && p === '/') return page(res, 'index.html');
   if (m === 'GET' && ASSETS[p])

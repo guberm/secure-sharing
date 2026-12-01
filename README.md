@@ -18,7 +18,7 @@ One Node file, no dependencies, no database. ~330 lines of server, 3 static page
 | Download URL | Issued only after a correct password: random grant token, 2-minute TTL, bound to one share, held in memory. |
 | XSS / framing | Share pages are static; every response is `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; HTML pages carry a strict CSP (no inline script, no frames). |
 | Downloads | Always `application/octet-stream` + `Content-Disposition: attachment` — an uploaded `.html` cannot execute in the origin. |
-| Abuse | 30 uploads/hour/IP, per-file cap `MAX_BYTES` (2 GB), total store cap `MAX_TOTAL` (20 GB) → `507`. |
+| Abuse | 30 uploads/hour/IP, per-file cap `MAX_BYTES` (100 MB — the Cloudflare edge in front refuses bigger bodies anyway, so the app checks it first and the UI shows the limit before you pick a file), total store cap `MAX_TOTAL` (20 GB) → `507`. |
 | Retention | `Delete file after` = 1 h / 3 h / 5 h / 1 day / 1 week / **1 year** (max), plus an optional download limit. Both are enforced on unlock and on grab; the file and its metadata are then deleted permanently by an hourly sweep and at boot — there is no recovery path. |
 
 The honest limitation: this is server-side encryption. The process holds the derived key for
@@ -82,6 +82,9 @@ ReadWritePaths=%h/secure-sharing/data
 ```
 
 `EnvironmentFile` holds `PORT`, `DATA_DIR`, `MAX_BYTES`, `MAX_TOTAL`, `ADMIN_TOKEN` (0600).
+`MAX_BYTES` defaults to 100 MB because Cloudflare rejects request bodies above that with its own
+`413`; if you front the app with something roomier, raise it — `/healthz` publishes the value and
+the page picks it up, so the dropzone label and the pre-check stay in sync.
 
 Self-check: `node test/check.mjs` — 17 assertions against a throwaway instance on port 8899.
 The UI files are read per request, so a change needs only a restart.

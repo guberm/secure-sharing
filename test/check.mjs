@@ -118,6 +118,19 @@ try {
   assert.ok(year.expiresAt - Date.now() <= 366 * 86400 * 1000);
   ok('ttl is capped at one year');
 
+  // the size limit is published for the UI, and oversize is refused before the body is read
+  assert.equal(typeof (await (await fetch(`${BASE}/healthz`)).json()).maxBytes, 'number');
+  ok('healthz publishes the size limit');
+  const net = await import('node:net');
+  const head = await new Promise((resolve) => {
+    const s = net.connect(PORT, '127.0.0.1', () => s.write(
+      'PUT /api/files HTTP/1.1\r\nhost: x\r\nx-name: YQ\r\nx-password: YWJjZGVmZ2g\r\ncontent-length: 999999999\r\n\r\n'));
+    let buf = '';
+    s.on('data', (d) => { buf += d; if (buf.includes('\r\n\r\n')) { s.destroy(); resolve(buf); } });
+  });
+  assert.match(head, /^HTTP\/1\.1 413/);
+  ok('oversize upload is refused from the headers');
+
   // admin surface
   assert.equal((await fetch(`${BASE}/api/files`)).status, 401);
   const list = await (await fetch(`${BASE}/api/files`, { headers: { authorization: `Bearer ${ADMIN}` } })).json();

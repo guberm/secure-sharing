@@ -15,13 +15,28 @@ const fmt = (b) => {
 };
 const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 
+// The limit comes from the server: the edge in front of it (Cloudflare) caps bodies at 100 MB,
+// so promising more than the server accepts just hangs the bar for a few hundred MB.
+let LIMIT = 100 * 1024 ** 2;
+fetch('/healthz').then((r) => r.json()).then((d) => {
+  if (!d.maxBytes) return;
+  LIMIT = d.maxBytes;
+  $('#dropSub').textContent = `Up to ${fmt(LIMIT)}`;
+}).catch(() => {});
+
+function checkSize(file) {
+  if (file.size <= LIMIT) return true;
+  showError(`${file.name} is ${fmt(file.size)} — the limit is ${fmt(LIMIT)}.`);
+  return false;
+}
+
 function showError(message) {
   err.textContent = message;
   err.hidden = false;
 }
 
 function pickFile(file) {
-  if (!file) return;
+  if (!file || !checkSize(file)) return;
   Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
   chipName.textContent = file.name;
   chipSize.textContent = fmt(file.size);
@@ -68,6 +83,7 @@ form.addEventListener('submit', (ev) => {
   err.hidden = true;
   const file = fileInput.files[0];
   if (!file) return showError('Choose a file first.');
+  if (!checkSize(file)) return;
   if (pw.value.length < 8) return showError('The password needs at least 8 characters.');
 
   const xhr = new XMLHttpRequest();
@@ -88,7 +104,7 @@ form.addEventListener('submit', (ev) => {
     if (!e.lengthComputable) return;
     const pct = Math.round((e.loaded / e.total) * 100);
     barFill.style.setProperty('--p', `${pct}%`);
-    if (pct >= 100) submitLabel.textContent = 'Encrypting…';
+    submitLabel.textContent = pct >= 100 ? 'Encrypting…' : `Uploading ${pct}%`;
   });
 
   const done = (fn) => () => { submit.disabled = false; submitLabel.textContent = 'Encrypt and create link'; fn(); };
@@ -108,7 +124,7 @@ form.addEventListener('submit', (ev) => {
       link.select();
     } else {
       bar.hidden = true;
-      showError(data.error || `Upload failed (${xhr.status}).`);
+      showError(data.error || (xhr.status === 413 ? `Too large — files up to ${fmt(LIMIT)} only.` : `Upload failed (${xhr.status}).`));
     }
   }));
   xhr.addEventListener('error', done(() => {
