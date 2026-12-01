@@ -19,7 +19,7 @@ One Node file, no dependencies, no database. ~330 lines of server, 3 static page
 | XSS / framing | Share pages are static; every response is `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; HTML pages carry a strict CSP (no inline script, no frames). |
 | Downloads | Always `application/octet-stream` + `Content-Disposition: attachment` — an uploaded `.html` cannot execute in the origin. |
 | Abuse | 30 uploads/hour/IP, per-file cap `MAX_BYTES` (2 GB), total store cap `MAX_TOTAL` (20 GB) → `507`. |
-| Retention | `Delete file after` = 1 h / 3 h / 5 h / 1 day / 1 week / 1 year / **never**, plus an optional download limit. Both are enforced on unlock and on grab; expired shares are removed by an hourly sweep and at boot. |
+| Retention | `Delete file after` = 1 h / 3 h / 5 h / 1 day / 1 week / **1 year** (max), plus an optional download limit. Both are enforced on unlock and on grab; the file and its metadata are then deleted permanently by an hourly sweep and at boot — there is no recovery path. |
 
 The honest limitation: this is server-side encryption. The process holds the derived key for
 the ~2 minutes a download grant lives, so the server can decrypt a file while someone is

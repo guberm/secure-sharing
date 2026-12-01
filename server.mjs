@@ -22,7 +22,7 @@ const MAX_BYTES = Number(process.env.MAX_BYTES || 2 * 1024 ** 3);
 const MAX_TOTAL = Number(process.env.MAX_TOTAL || 20 * 1024 ** 3);
 const MIN_PW = 8;
 const DEFAULT_TTL = 7 * 86400;
-const MAX_TTL = 365 * 86400; // a share may never expire instead: ttl 0
+const MAX_TTL = 365 * 86400;
 const GRANT_MS = 120_000;
 
 const id2meta = new Map(); // id -> meta
@@ -44,8 +44,7 @@ function derive(password, salt) {
 const verifier = (key) => createHmac('sha256', key).update('secure-sharing/v1').digest().toString('base64');
 
 function dead(meta) {
-  return (meta.expiresAt > 0 && meta.expiresAt <= now()) ||
-    (meta.maxDownloads > 0 && meta.downloads >= meta.maxDownloads);
+  return meta.expiresAt <= now() || (meta.maxDownloads > 0 && meta.downloads >= meta.maxDownloads);
 }
 
 function totalBytes() {
@@ -162,8 +161,7 @@ async function upload(req, res) {
   name = path.basename(name).slice(0, 180);
   if (password.length < MIN_PW) return json(res, 400, { error: `Password must be at least ${MIN_PW} characters.` });
 
-  const askTtl = Number(req.headers['x-expires-in']);
-  const ttl = askTtl === 0 ? 0 : Math.min(MAX_TTL, Math.max(60, askTtl || DEFAULT_TTL)); // 0 = never
+  const ttl = Math.min(MAX_TTL, Math.max(60, Number(req.headers['x-expires-in']) || DEFAULT_TTL));
   const maxDownloads = Math.max(0, Math.min(10000, Number(req.headers['x-max-downloads']) || 0));
 
   const fid = id();
@@ -178,7 +176,7 @@ async function upload(req, res) {
     const meta = {
       id: fid, name, size, salt: salt.toString('base64'), iv: iv.toString('base64'),
       verifier: verifier(key), tag: cipher.getAuthTag().toString('base64'),
-      createdAt: now(), expiresAt: ttl ? now() + ttl * 1000 : 0, maxDownloads, downloads: 0,
+      createdAt: now(), expiresAt: now() + ttl * 1000, maxDownloads, downloads: 0,
       fails: 0, lockUntil: 0,
     };
     await saveMeta(meta);

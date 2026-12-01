@@ -113,12 +113,7 @@ try {
   assert.ok(Number(locked.headers.get('retry-after')) > 0);
   ok('brute force hits a lockout even with the right password');
 
-  // never-expiring share + a year cap
-  const forever = await (await upload(Buffer.from('kept'), { name: 'e.txt', pw: 'forever password', ttl: 0 })).json();
-  assert.equal(forever.expiresAt, 0);
-  assert.equal((await (await fetch(`${BASE}/api/files/${forever.id}/info`)).json()).expiresAt, 0);
-  assert.equal((await unlock(forever.id, 'forever password')).status, 200);
-  ok('ttl 0 means the share never expires');
+  // the delete-after value is capped at a year
   const year = await (await upload(Buffer.from('y'), { name: 'f.txt', pw: 'year password', ttl: 9e9 })).json();
   assert.ok(year.expiresAt - Date.now() <= 366 * 86400 * 1000);
   ok('ttl is capped at one year');

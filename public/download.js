@@ -13,7 +13,6 @@ const fmt = (b) => {
   return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
 };
 const when = (t) => {
-  if (!t) return 'never';
   const d = new Date(t), days = (t - Date.now()) / 86400000;
   if (days > 2) return `in ${Math.round(days)} days`;
   if (days > 1 / 24) return `in ${Math.round(days * 24)} hours`;

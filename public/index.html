@@ -62,7 +62,6 @@
           <option value="86400">1 day</option>
           <option value="604800" selected>1 week</option>
           <option value="31536000">1 year</option>
-          <option value="0">Never</option>
         </select>
       </div>
       <div class="field">
@@ -75,6 +74,8 @@
         </select>
       </div>
     </div>
+
+    <p class="hint note">When the link expires the file is deleted permanently — no recovery.</p>
 
     <div class="bar" id="bar" hidden><i id="barFill"></i></div>
     <p class="msg error" id="err" role="alert" hidden></p>
@@ -99,7 +100,7 @@
     <button class="btn quiet mt" type="button" id="again">Share another file</button>
   </section>
 
-  <p class="foot">Files are encrypted with AES-256-GCM using a scrypt-derived key. Expired links and their files are deleted automatically.</p>
+  <p class="foot">Files are encrypted with AES-256-GCM using a scrypt-derived key; the password is never stored.</p>
 </main>
 <script src="/app.js" defer></script>
 </body>

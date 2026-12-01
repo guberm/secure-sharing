@@ -100,7 +100,7 @@ form.addEventListener('submit', (ev) => {
       form.hidden = true;
       result.hidden = false;
       link.value = `${location.origin}${data.url}`;
-      $('#rExp').textContent = data.expiresAt ? new Date(data.expiresAt).toLocaleString() : 'never';
+      $('#rExp').textContent = new Date(data.expiresAt).toLocaleString();
       $('#rDl').textContent = data.maxDownloads ? `${data.maxDownloads}×` : 'unlimited';
       bar.hidden = true;
       result.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
